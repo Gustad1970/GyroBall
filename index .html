@@ -1,0 +1,521 @@
+
+<!DOCTYPE html>
+<html lang="no">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Sky Ball 3D</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    body {
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: #1a88ff;
+      font-family: system-ui, -apple-system, sans-serif;
+      touch-action: none;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      touch-action: none;
+    }
+    #hud {
+      position: fixed;
+      top: 14px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      justify-content: space-between;
+      color: #ffffff;
+      font-weight: 800;
+      font-size: 1.25rem;
+      text-shadow: 0 2px 6px rgba(0,0,0,0.45);
+      pointer-events: none;
+      z-index: 5;
+    }
+    #status {
+      position: fixed;
+      bottom: 14px;
+      left: 0;
+      right: 0;
+      text-align: center;
+      color: rgba(255,255,255,0.9);
+      font-size: 0.9rem;
+      font-weight: 600;
+      text-shadow: 0 1px 4px rgba(0,0,0,0.5);
+      pointer-events: none;
+      z-index: 5;
+    }
+    #overlay {
+      position: fixed;
+      inset: 0;
+      background: linear-gradient(180deg, rgba(16, 110, 230, 0.88), rgba(8, 45, 110, 0.92));
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      z-index: 10;
+    }
+    #overlay h1 {
+      font-size: 2.5rem;
+      color: #ffd833;
+      margin: 0 0 10px 0;
+      text-shadow: 0 4px 14px rgba(0,0,0,0.45);
+      letter-spacing: 1px;
+    }
+    #overlay p {
+      color: #e8f3ff;
+      font-size: 1.05rem;
+      max-width: 320px;
+      line-height: 1.5;
+      margin: 0 0 26px 0;
+    }
+    button {
+      background: linear-gradient(180deg, #ffe047, #f5a600);
+      color: #1f1a0a;
+      border: 3px solid #2b2108;
+      border-radius: 999px;
+      padding: 16px 42px;
+      font-size: 1.25rem;
+      font-weight: 900;
+      cursor: pointer;
+      box-shadow: 0 8px 20px rgba(0,0,0,0.35);
+    }
+    button:active {
+      transform: scale(0.95);
+    }
+  </style>
+</head>
+<body>
+
+  <div id="hud">
+    <div>DIST: <span id="score">0</span> m</div>
+    <div>REKORD: <span id="best">0</span> m</div>
+  </div>
+
+  <canvas id="c"></canvas>
+  <div id="status">Vipp mobilen eller bruk piltaster / A-D</div>
+
+  <div id="overlay">
+    <h1 id="title">SKY BALL 3D</h1>
+    <p id="desc">Vipp mobilen for å holde kulen på den svingete himmelbanen! Ikke fall over kanten.</p>
+    <button id="startBtn">START SPILL</button>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const bestEl = document.getElementById('best');
+    const statusEl = document.getElementById('status');
+    const overlay = document.getElementById('overlay');
+    const titleEl = document.getElementById('title');
+    const descEl = document.getElementById('desc');
+    const startBtn = document.getElementById('startBtn');
+
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // Bakgrunn med fargerike heksagonale blokker dypt under banen
+    const hexCols = ['#2a6b6e', '#388e7f', '#2e4e6e', '#4b8f5e', '#263859', '#3f6a82', '#1f4f59'];
+    const hexBlocks = [];
+    for (let i = 0; i < 65; i++) {
+      hexBlocks.push({
+        x: Math.random(),
+        y: Math.random(),
+        size: 16 + Math.random() * 24,
+        color: hexCols[i % hexCols.length],
+        speed: 0.08 + Math.random() * 0.12
+      });
+    }
+
+    // Spilltilstand
+    let running = false;
+    let fallen = false;
+    let distance = 0;
+    let best = Number(localStorage.getItem('skyball_best') || 0);
+    bestEl.textContent = best;
+
+    let speed = 15;          // Fremoverhastighet
+    let ballX = 0;           // Kulens sideposisjon i verden
+    let ballVelX = 0;        // Sidehastighet
+    let ballY = 0;           // Høyde (blir negativ hvis man faller)
+    let ballVelY = 0;
+    let ballRoll = 0;        // Rotasjon for mønsteret på kulen
+
+    // Styring (gyro + piltaster)
+    let gyroActive = false;
+    let steerInput = 0;      // -1 til 1
+    let keys = { left: false, right: false };
+
+    // Returnerer banens senter (X) og bredde ved en gitt verdens-Z
+    function getTrackAt(z) {
+      const curve1 = Math.sin(z * 0.042) * 5.2;
+      const curve2 = Math.sin(z * 0.017 + 1.4) * 3.8;
+      // Gjør banen gradvis litt smalere etter hvert
+      const width = Math.max(2.35, 3.35 - Math.min(distance / 2500, 0.9));
+      return {
+        centerX: (z < 20) ? 0 : (curve1 + curve2) * Math.min(1, (z - 20) / 35),
+        halfWidth: width
+      };
+    }
+
+    function handleOrientation(e) {
+      if (e.gamma === null || e.gamma === undefined) return;
+      // Normaliser -25..25 grader til -1..1
+      const g = Math.max(-25, Math.min(25, e.gamma));
+      steerInput = g / 25;
+    }
+
+    async function enableGyro() {
+      if (gyroActive) return;
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        try {
+          const res = await DeviceOrientationEvent.requestPermission();
+          if (res === 'granted') {
+            window.addEventListener('deviceorientation', handleOrientation);
+            gyroActive = true;
+            statusEl.textContent = 'Gyrosensor aktivert!';
+          } else {
+            statusEl.textContent = 'Gyro avvist – bruk piltaster';
+          }
+        } catch {
+          statusEl.textContent = 'Kunne ikke starte gyro';
+        }
+      } else if (typeof DeviceOrientationEvent !== 'undefined') {
+        window.addEventListener('deviceorientation', handleOrientation);
+        gyroActive = true;
+        statusEl.textContent = 'Gyrosensor klar – vipp mobilen!';
+      }
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = true;
+      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = true;
+    });
+    window.addEventListener('keyup', (e) => {
+      if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') keys.left = false;
+      if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') keys.right = false;
+    });
+
+    // Projiser 3D verdenspunkt (wx, wy, wz) til 2D skjerm
+    function project(wx, wy, wz, camX, camY, camZ) {
+      const dz = wz - camZ;
+      if (dz <= 0.5) return null;
+      const fov = Math.min(canvas.width, canvas.height) * 0.92;
+      const scale = fov / dz;
+      return {
+        x: canvas.width * 0.5 + (wx - camX) * scale,
+        y: canvas.height * 0.44 - (wy - camY) * scale,
+        scale
+      };
+    }
+
+    function drawHexBackground(dt) {
+      // Himmelgradient
+      const sky = ctx.createLinearGradient(0, 0, 0, canvas.height);
+      sky.addColorStop(0, '#1e88ff');
+      sky.addColorStop(0.55, '#68b8ff');
+      sky.addColorStop(1, '#26698e');
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Heksagonale blokker nederst i bakgrunnen
+      const horizonY = canvas.height * 0.52;
+      for (const h of hexBlocks) {
+        if (running && !fallen) {
+          h.y += h.speed * dt;
+          if (h.y > 1.15) {
+            h.y = -0.05;
+            h.x = Math.random();
+          }
+        }
+        const sx = h.x * canvas.width;
+        const sy = horizonY + h.y * (canvas.height - horizonY);
+        const depth = Math.max(0.2, h.y);
+        const r = h.size * depth;
+
+        ctx.fillStyle = h.color;
+        ctx.globalAlpha = 0.25 + depth * 0.55;
+        ctx.beginPath();
+        for (let k = 0; k < 6; k++) {
+          const a = (Math.PI / 3) * k;
+          const px = sx + Math.cos(a) * r;
+          const py = sy + Math.sin(a) * (r * 0.55);
+          if (k === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    function drawTrack(camX, camY, camZ) {
+      const segLen = 2.0;
+      const startSeg = Math.floor(camZ / segLen);
+      const numSegs = 46;
+
+      // Tegn bakfra og fremover for riktig overlapping
+      for (let i = numSegs; i >= 0; i--) {
+        const z1 = (startSeg + i) * segLen;
+        const z2 = z1 + segLen;
+        const t1 = getTrackAt(z1);
+        const t2 = getTrackAt(z2);
+
+        const p1L = project(t1.centerX - t1.halfWidth, 0, z1, camX, camY, camZ);
+        const p1R = project(t1.centerX + t1.halfWidth, 0, z1, camX, camY, camZ);
+        const p2L = project(t2.centerX - t2.halfWidth, 0, z2, camX, camY, camZ);
+        const p2R = project(t2.centerX + t2.halfWidth, 0, z2, camX, camY, camZ);
+
+        if (!p1L || !p1R || !p2L || !p2R) continue;
+
+        // Tykkelse / sidekant på banen (mørkeblå)
+        const thick = 0.55;
+        const p1Lb = project(t1.centerX - t1.halfWidth, -thick, z1, camX, camY, camZ);
+        const p2Lb = project(t2.centerX - t2.halfWidth, -thick, z2, camX, camY, camZ);
+        const p1Rb = project(t1.centerX + t1.halfWidth, -thick, z1, camX, camY, camZ);
+        const p2Rb = project(t2.centerX + t2.halfWidth, -thick, z2, camX, camY, camZ);
+
+        if (p1Lb && p2Lb) {
+          ctx.fillStyle = '#0e64cc';
+          ctx.beginPath();
+          ctx.moveTo(p1L.x, p1L.y);
+          ctx.lineTo(p2L.x, p2L.y);
+          ctx.lineTo(p2Lb.x, p2Lb.y);
+          ctx.lineTo(p1Lb.x, p1Lb.y);
+          ctx.closePath();
+          ctx.fill();
+        }
+        if (p1Rb && p2Rb) {
+          ctx.fillStyle = '#0b52aa';
+          ctx.beginPath();
+          ctx.moveTo(p1R.x, p1R.y);
+          ctx.lineTo(p2R.x, p2R.y);
+          ctx.lineTo(p2Rb.x, p2Rb.y);
+          ctx.lineTo(p1Rb.x, p1Rb.y);
+          ctx.closePath();
+          ctx.fill();
+        }
+
+        // Selve baneoverflaten (himmelblå)
+        ctx.fillStyle = (i % 2 === 0) ? '#55b8ff' : '#4caeff';
+        ctx.beginPath();
+        ctx.moveTo(p1L.x, p1L.y);
+        ctx.lineTo(p1R.x, p1R.y);
+        ctx.lineTo(p2R.x, p2R.y);
+        ctx.lineTo(p2L.x, p2L.y);
+        ctx.closePath();
+        ctx.fill();
+
+        // Hvite retningspiler på midten av banen
+        if ((startSeg + i) % 5 === 0) {
+          const tip = project(t2.centerX, 0.02, z2 - 0.3, camX, camY, camZ);
+          const wingL = project(t1.centerX - 0.9, 0.02, z1 + 0.3, camX, camY, camZ);
+          const wingR = project(t1.centerX + 0.9, 0.02, z1 + 0.3, camX, camY, camZ);
+          const inner = project(t1.centerX, 0.02, z1 + 0.8, camX, camY, camZ);
+          if (tip && wingL && wingR && inner) {
+            ctx.fillStyle = 'rgba(255,255,255,0.85)';
+            ctx.beginPath();
+            ctx.moveTo(tip.x, tip.y);
+            ctx.lineTo(wingR.x, wingR.y);
+            ctx.lineTo(inner.x, inner.y);
+            ctx.lineTo(wingL.x, wingL.y);
+            ctx.closePath();
+            ctx.fill();
+          }
+        }
+
+        // Gul og svart-stripete rekkverk langs kantene
+        const isYellow = (startSeg + i) % 2 === 0;
+        ctx.strokeStyle = isYellow ? '#ffdc32' : '#261e12';
+        ctx.lineWidth = Math.max(2, p1L.scale * 0.22);
+        ctx.lineCap = 'round';
+
+        const rHeight = 0.45;
+        const r1L = project(t1.centerX - t1.halfWidth, rHeight, z1, camX, camY, camZ);
+        const r2L = project(t2.centerX - t2.halfWidth, rHeight, z2, camX, camY, camZ);
+        if (r1L && r2L) {
+          ctx.beginPath();
+          ctx.moveTo(r1L.x, r1L.y);
+          ctx.lineTo(r2L.x, r2L.y);
+          ctx.stroke();
+        }
+
+        const r1R = project(t1.centerX + t1.halfWidth, rHeight, z1, camX, camY, camZ);
+        const r2R = project(t2.centerX + t2.halfWidth, rHeight, z2, camX, camY, camZ);
+        if (r1R && r2R) {
+          ctx.beginPath();
+          ctx.moveTo(r1R.x, r1R.y);
+          ctx.lineTo(r2R.x, r2R.y);
+          ctx.stroke();
+        }
+      }
+    }
+
+    function drawBall(camX, camY, camZ) {
+      const ballZ = distance + 6;
+      const radiusWorld = 0.72;
+
+      // Skygge på banen hvis kulen er over den
+      const t = getTrackAt(ballZ);
+      const onTrack = Math.abs(ballX - t.centerX) <= t.halfWidth + 0.35;
+      if (onTrack && ballY >= -0.2) {
+        const sp = project(ballX, 0.02, ballZ, camX, camY, camZ);
+        if (sp) {
+          ctx.fillStyle = 'rgba(0, 35, 110, 0.38)';
+          ctx.beginPath();
+          ctx.ellipse(sp.x, sp.y + sp.scale * 0.1, sp.scale * 0.78, sp.scale * 0.28, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      const p = project(ballX, radiusWorld + ballY, ballZ, camX, camY, camZ);
+      if (!p) return;
+      const r = p.scale * radiusWorld;
+
+      // Tegn selve kulen med klippet mønster
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+      ctx.clip();
+
+      // Grunnfarge (mørk blågrå)
+      const baseGrad = ctx.createRadialGradient(p.x - r * 0.3, p.y - r * 0.35, r * 0.1, p.x, p.y, r);
+      baseGrad.addColorStop(0, '#6a788f');
+      baseGrad.addColorStop(0.55, '#3b465e');
+      baseGrad.addColorStop(1, '#1d2433');
+      ctx.fillStyle = baseGrad;
+      ctx.fillRect(p.x - r, p.y - r, r * 2, r * 2);
+
+      // Roterende oransje og hvite striper/paneler
+      const rollOffset = (ballRoll % (Math.PI * 2)) / (Math.PI * 2);
+      const stripeY = p.y - r + ((rollOffset * r * 2.2) % (r * 2.2));
+
+      ctx.fillStyle = '#f59f20';
+      ctx.beginPath();
+      ctx.ellipse(p.x, stripeY, r * 0.48, r * 0.28, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#f59f20';
+      ctx.fillRect(p.x - r * 0.92, p.y - r * 1.1, r * 0.2, r * 2.2);
+      ctx.fillRect(p.x + r * 0.72, p.y - r * 1.1, r * 0.2, r * 2.2);
+
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.fillRect(p.x - r * 0.68, p.y - r * 1.1, r * 0.08, r * 2.2);
+      ctx.fillRect(p.x + r * 0.60, p.y - r * 1.1, r * 0.08, r * 2.2);
+
+      // Glans på toppen
+      const shine = ctx.createRadialGradient(p.x - r * 0.25, p.y - r * 0.35, r * 0.02, p.x - r * 0.2, p.y - r * 0.3, r * 0.55);
+      shine.addColorStop(0, 'rgba(255,255,255,0.85)');
+      shine.addColorStop(0.5, 'rgba(255,255,255,0.18)');
+      shine.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = shine;
+      ctx.fillRect(p.x - r, p.y - r, r * 2, r * 2);
+
+      ctx.restore();
+    }
+
+    let lastTime = performance.now();
+
+    function update(dt) {
+      if (!running) return;
+
+      if (!fallen) {
+        // Kombiner piltaster og gyro
+        let steer = steerInput;
+        if (keys.left) steer = -1;
+        if (keys.right) steer = 1;
+
+        ballVelX += (steer * 14 - ballVelX) * Math.min(1, dt * 8);
+        ballX += ballVelX * dt;
+
+        distance += speed * dt;
+        speed = Math.min(34, 15 + distance * 0.015);
+        ballRoll += speed * dt * 0.35;
+
+        const m = Math.floor(distance);
+        scoreEl.textContent = m;
+        if (m > best) {
+          best = m;
+          bestEl.textContent = best;
+          localStorage.setItem('skyball_best', best);
+        }
+
+        // Sjekk om kulen har rullet utfor kanten
+        const t = getTrackAt(distance + 6);
+        if (Math.abs(ballX - t.centerX) > t.halfWidth + 0.3) {
+          fallen = true;
+          ballVelY = 2;
+          if (navigator.vibrate) navigator.vibrate(200);
+        }
+      } else {
+        ballVelY -= 28 * dt;
+        ballY += ballVelY * dt;
+        ballX += ballVelX * dt * 0.4;
+        if (ballY < -14) {
+          gameOver();
+        }
+      }
+    }
+
+    function gameOver() {
+      running = false;
+      titleEl.textContent = 'UTFOR KANTEN!';
+      descEl.textContent = `Du rullet ${Math.floor(distance)} meter. Prøv igjen for å slå rekorden din (${best} m)!`;
+      startBtn.textContent = 'SPILL IGJEN';
+      overlay.style.display = 'flex';
+    }
+
+    function loop(now) {
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+
+      update(dt);
+
+      const camZ = distance;
+      const tCam = getTrackAt(camZ + 6);
+      const camX = tCam.centerX * 0.65 + ballX * 0.35;
+      const camY = 3.2;
+
+      drawHexBackground(dt);
+      drawTrack(camX, camY, camZ);
+      drawBall(camX, camY, camZ);
+
+      requestAnimationFrame(loop);
+    }
+
+    startBtn.addEventListener('click', () => {
+      distance = 0;
+      speed = 15;
+      ballX = 0;
+      ballVelX = 0;
+      ballY = 0;
+      ballVelY = 0;
+      fallen = false;
+      scoreEl.textContent = '0';
+      overlay.style.display = 'none';
+      running = true;
+
+      // Aktiver gyro i bakgrunnen uten å blokkere spillstart
+      enableGyro().catch(() => {
+        statusEl.textContent = 'Gyro utilgjengelig – bruk piltaster';
+      });
+    });
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
